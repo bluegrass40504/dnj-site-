@@ -1,0 +1,6 @@
+#!/bin/sh
+# Keep CODEMAP.md current: regenerate it and add it to this commit. Never blocks a commit.
+command -v node >/dev/null 2>&1 || exit 0
+[ -f scripts/codemap.cjs ] || exit 0
+node scripts/codemap.cjs --quiet && git add CODEMAP.md
+exit 0
