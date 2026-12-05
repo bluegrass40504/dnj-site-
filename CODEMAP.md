@@ -12,10 +12,10 @@
 
 ## Folders
 - `./` 5 files, 1012 lines · 2 assets
-- `.claude/` 1 file, 16 lines
+- `.claude/` 1 file, 27 lines
 - `.githooks/` 1 file, 6 lines
 - `img/` 5 assets
-- `scripts/` 1 file, 270 lines
+- `scripts/` 1 file, 302 lines
 
 ## Files by folder
 ### ./
@@ -26,13 +26,13 @@
 - `robots.txt` (2)
 - _assets:_ 2 svg
 ### .claude/
-- `settings.json` (16) · hooks:2
+- `settings.json` (27) · hooks:2
 ### .githooks/
 - `pre-commit` (6) Keep CODEMAP.md current: regenerate it and add it to this c…
 ### img/
 - _assets:_ 1 jpg, 4 webp
 ### scripts/
-- `codemap.cjs` (270) Writes CODEMAP.md: a sectioned map of this repo (folders, f… · extOf:22 lineAt:23 clip:24 byPath:25 findPurpose:27 scanFile:53 listFiles:101 resolveImport:121 readManual:127 buildMap:139 +1 more
+- `codemap.cjs` (302) Writes CODEMAP.md: a sectioned map of this repo (folders, f… · extOf:22 clip:23 byPath:24 findPurpose:26 scanFile:52 listFiles:103 readStaged:128 resolveImport:146 readManual:152 buildMap:166 +1 more
 
 ## Routes and pages
 ### Pages

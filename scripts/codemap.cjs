@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // Writes CODEMAP.md: a sectioned map of this repo (folders, files, functions, routes, pages, tables, who-uses-what) for fast navigation.
-// Usage: node scripts/codemap.cjs [--check] [--quiet]   No dependencies. Same file is copied into each project.
+// Usage: node scripts/codemap.cjs [--check] [--quiet] [--staged]   No dependencies. Same file is copied into each project.
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
@@ -20,7 +20,6 @@ const MANUAL = {
 };
 
 const extOf = (rel) => (path.basename(rel).includes('.') ? rel.split('.').pop().toLowerCase() : '');
-const lineAt = (text, index) => text.slice(0, index).split('\n').length;
 const clip = (s, n = 60) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 const byPath = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -54,7 +53,10 @@ function scanFile(rel, text) {
   const ext = extOf(rel);
   const lines = text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
   const r = { purpose: findPurpose(rel, text), lines, symbols: [], routes: [], pages: [], tables: [], headings: [], imports: [] };
-  const vendored = lines > MAX_LINES;
+  const vendored = lines > MAX_LINES || text.length > 200000 || (lines > 0 && text.length / lines > 300); // big or minified
+  const starts = [0];
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+  const lineAt = (_t, index) => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= index) lo = mid; else hi = mid - 1; } return lo + 1; };
   const isTest = /(^|\/)(tests?|__tests__)\/|\.test\./.test(rel); // test helpers add little for navigation
   const each = (re, fn) => { re.lastIndex = 0; let m; while ((m = re.exec(text))) fn(m); };
 
@@ -68,7 +70,7 @@ function scanFile(rel, text) {
     if (ext === 'astro') each(/^(?:export\s+)?(?:interface|type)\s+(Props)\b/gm, (m) => add(m[1], m.index));
     r.symbols.sort((a, b) => a.line - b.line);
   }
-  if (CODE_EXT.has(ext)) {
+  if (CODE_EXT.has(ext) && !vendored) {
     each(/\broute\(\s*['"](GET|POST|PUT|PATCH|DELETE)['"]\s*,\s*['"]([^'"]+)['"]/g, (m) => r.routes.push({ method: m[1], path: m[2], line: lineAt(text, m.index) }));
     each(/\brouter\.(get|post|put|patch|delete)\(\s*['"]([^'"]+)['"]/g, (m) => r.routes.push({ method: m[1].toUpperCase(), path: m[2], line: lineAt(text, m.index) }));
     const imp = new Set();
@@ -84,9 +86,9 @@ function scanFile(rel, text) {
   } else if (ext === 'html') {
     r.pages.push({ url: `/${rel.replace(/(^|\/)index\.html$/, '$1')}`, line: 1 });
   }
-  if (ext === 'sql') each(/create\s+table\s+(?:if\s+not\s+exists\s+)?(?:"?public"?\.)?"?([A-Za-z_][\w]*)"?/gi, (m) => r.tables.push({ name: m[1], line: lineAt(text, m.index) }));
-  if (ext === 'md') each(/^##\s+(.+)$/gm, (m) => r.headings.push({ text: clip(m[1], 28), line: lineAt(text, m.index) }));
-  if (ext === 'html') {
+  if (ext === 'sql' && !vendored) each(/create\s+table\s+(?:if\s+not\s+exists\s+)?(?:"?public"?\.)?"?([A-Za-z_][\w]*)"?/gi, (m) => r.tables.push({ name: m[1], line: lineAt(text, m.index) }));
+  if (ext === 'md' && !vendored) each(/^##\s+(.+)$/gm, (m) => r.headings.push({ text: clip(m[1], 28), line: lineAt(text, m.index) }));
+  if (ext === 'html' && !vendored) {
     each(/<(style|script)\b[^>]*>/gi, (m) => r.headings.push({ text: `<${m[1].toLowerCase()}>`, line: lineAt(text, m.index) }));
     each(/<section[^>]*\bid="([^"]+)"/gi, (m) => r.headings.push({ text: `#${m[1]}`, line: lineAt(text, m.index) }));
     r.headings.sort((a, b) => a.line - b.line);
@@ -98,7 +100,11 @@ function scanFile(rel, text) {
   return r;
 }
 
-function listFiles(root) {
+function listFiles(root, staged = false) {
+  if (staged) {
+    const files = execFileSync('git', ['-C', root, 'ls-files', '--cached', '-z'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
+    return [...new Set(files)].filter((f) => f !== OUT && !f.split('/').some((p) => SKIP_DIRS.has(p))).sort(byPath);
+  }
   let files;
   try {
     files = execFileSync('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
@@ -108,7 +114,7 @@ function listFiles(root) {
       for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
         if (SKIP_DIRS.has(e.name)) continue;
         const rel = dir ? `${dir}/${e.name}` : e.name;
-        if (e.isDirectory()) walk(rel); else if (e.isFile()) files.push(rel);
+        if (e.isDirectory()) walk(rel); else if (e.isFile() || e.isSymbolicLink()) files.push(rel); // links are listed, never followed
       }
     };
     walk('');
@@ -116,6 +122,25 @@ function listFiles(root) {
   return [...new Set(files)]
     .filter((f) => f !== OUT && !f.split('/').some((p) => SKIP_DIRS.has(p)) && fs.existsSync(path.join(root, f)))
     .sort(byPath);
+}
+
+// Staged (index) content of each file, read in one `git cat-file --batch` call. Missing entries are left out.
+function readStaged(root, files) {
+  const out = new Map();
+  if (!files.length) return out;
+  const buf = execFileSync('git', ['-C', root, 'cat-file', '--batch'], { input: files.map((f) => `:${f}`).join('\n') + '\n', stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 1 << 30 });
+  let pos = 0;
+  for (const f of files) {
+    const nl = buf.indexOf(10, pos);
+    if (nl < 0) break;
+    const header = buf.toString('utf8', pos, nl).split(' ');
+    pos = nl + 1;
+    if (header[1] === 'missing' || header.length < 3) continue;
+    const size = Number(header[2]);
+    out.set(f, buf.subarray(pos, pos + size));
+    pos += size + 1;
+  }
+  return out;
 }
 
 function resolveImport(fromRel, spec, fileSet) {
@@ -128,16 +153,20 @@ function readManual(previous, name) {
   if (!previous) return MANUAL[name];
   const open = `<!-- codemap:manual:${name} -->`;
   const start = previous.indexOf(open);
-  if (start < 0) return MANUAL[name];
+  if (start < 0) { process.stderr.write(`codemap: "${open}" marker not found; the ${name} section was reset to its placeholder\n`); return MANUAL[name]; }
   const rest = previous.slice(start + open.length);
   const close = rest.indexOf(`<!-- /codemap:manual:${name} -->`);
-  let body = close >= 0 ? rest.slice(0, close) : rest.split(/\n## /)[0];
+  // Without a close marker, stop at the next marker or the next generated section, never at the user's own ## headings.
+  const stop = rest.search(/<!-- \/?codemap:manual:|\n## (?:Folders|Files by folder|Routes and pages|Database|Who uses what|Other projects)\s*\n/);
+  let body = close >= 0 ? rest.slice(0, close) : stop >= 0 ? rest.slice(0, stop) : rest;
   body = body.trim();
   return body || MANUAL[name];
 }
 
-function buildMap(root, previous = '') {
-  const files = listFiles(root);
+function buildMap(root, previous = '', { staged = false } = {}) {
+  previous = previous.replace(/\r\n/g, '\n'); // CRLF checkouts must not look stale
+  const files = listFiles(root, staged);
+  const stagedText = staged ? readStaged(root, files) : null;
   const fileSet = new Set(files);
   const folders = new Map(); // dir -> { code: [{rel, info}], assets: Map(ext -> n) }
   const usedBy = new Map();
@@ -153,9 +182,12 @@ function buildMap(root, previous = '') {
     if (ASSET_EXT.has(ext)) { f.assets.set(ext, (f.assets.get(ext) || 0) + 1); continue; }
     if (NAME_ONLY.has(path.basename(rel))) { f.code.push({ rel, info: null }); continue; }
     let text;
-    try { text = fs.readFileSync(path.join(root, rel), 'utf8'); } catch { continue; }
+    try { text = staged ? stagedText.get(rel).toString('utf8') : fs.readFileSync(path.join(root, rel), 'utf8'); }
+    catch { f.code.push({ rel, info: null }); continue; } // unreadable (or a link to a folder): list by name
     if (text.includes('\0')) { f.assets.set(ext || 'bin', (f.assets.get(ext || 'bin') || 0) + 1); continue; }
-    const info = scanFile(rel, text);
+    let info;
+    try { info = scanFile(rel, text); } catch { f.code.push({ rel, info: null }); continue; } // one odd file never stops the map
+
     f.code.push({ rel, info });
     f.lines += info.lines;
     for (const r of info.routes) allRoutes.push({ ...r, rel });
@@ -256,8 +288,8 @@ if (require.main === module) {
   const args = new Set(process.argv.slice(2));
   const root = repoRoot();
   const file = path.join(root, OUT);
-  const previous = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  const next = buildMap(root, previous);
+  const previous = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n') : '';
+  const next = buildMap(root, previous, { staged: args.has('--staged') }); // --staged: map the commit being made, not the working tree
   if (args.has('--check')) {
     if (next !== previous) { if (!args.has('--quiet')) console.error(`${OUT} is stale: run node scripts/codemap.cjs`); process.exit(1); }
     if (!args.has('--quiet')) console.log(`${OUT} is up to date`);
